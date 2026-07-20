@@ -332,14 +332,14 @@ class Database {
             `SELECT 
                 m.uuid,
                 m.mensaje as texto,
-                m.tipo,
-                m.created_at as timestamp,
+                m.tipo as mensaje_tipo,
+                strftime('%Y-%m-%dT%H:%M:%SZ', m.created_at) as timestamp,
                 u.nombre as de,
                 u.color_asignado,
                 u.id as usuario_id
              FROM mensajes m
              JOIN usuarios u ON m.usuario_id = u.id
-             WHERE m.conversacion_id = ? AND m.tipo = 'texto'
+             WHERE m.conversacion_id = ? AND m.tipo IN ('texto', 'audio')
              ORDER BY m.created_at DESC
              LIMIT ?`,
             [conversacion.id, limite]

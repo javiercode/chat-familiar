@@ -830,6 +830,57 @@
             font-size: 10px;
             font-weight: bold;
         }
+
+        /* Mic button styles */
+        .mic-btn {
+            background: #f7fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 30px;
+            padding: 10px 16px;
+            cursor: pointer;
+            font-size: 20px;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .mic-btn:hover:not(:disabled) {
+            background: #edf2f7;
+            transform: scale(1.05);
+        }
+
+        .mic-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        /* Blink animation */
+        @keyframes blink {
+            0% { opacity: 1; }
+            50% { opacity: 0.3; }
+            100% { opacity: 1; }
+        }
+
+        .blink-dot {
+            animation: blink 1s infinite;
+        }
+
+        /* Audio message player styles */
+        .audio-message-container {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 240px;
+            max-width: 100%;
+            padding: 4px 0;
+        }
+
+        .audio-message-container audio {
+            height: 36px;
+            outline: none;
+            max-width: 100%;
+        }
     </style>
 </head>
 <body>
@@ -894,13 +945,25 @@
                     </div>
                 </div>
 
-                <div class="input-area">
+                <div class="input-area" id="inputArea">
                     <button class="emoji-btn" id="emojiBtn">
                         😊
                         <span class="emoji-badge">🎨</span>
                     </button>
                     <input type="text" class="message-input" id="messageInput" placeholder="Escribe tu mensaje..." disabled>
+                    <button class="mic-btn" id="micButton" disabled title="Grabar nota de voz (máx. 180s)">🎙️</button>
                     <button class="send-btn" id="sendButton" disabled>Enviar</button>
+                </div>
+
+                <div class="input-area" id="recordingArea" style="display: none; background: #fff5f5; border-top: 1px solid #feb2b2;">
+                    <div style="display: flex; align-items: center; gap: 12px; width: 100%;">
+                        <div style="display: flex; align-items: center; gap: 8px; color: #e53e3e; font-weight: bold; flex: 1;">
+                            <span class="blink-dot" style="width: 10px; height: 10px; background-color: #e53e3e; border-radius: 50%; display: inline-block;"></span>
+                            <span>Grabando... <span id="recordingTimer">0:00</span> / 3:00</span>
+                        </div>
+                        <button id="cancelRecordingBtn" style="background: #edf2f7; border: none; border-radius: 30px; padding: 10px 18px; cursor: pointer; font-size: 14px; font-weight: 600; color: #4a5568; transition: all 0.2s;">🗑️ Cancelar</button>
+                        <button id="stopAndSendRecordingBtn" style="background: linear-gradient(135deg, #e53e3e 0%, #b7791f 100%); color: white; border: none; border-radius: 30px; padding: 12px 24px; cursor: pointer; font-size: 14px; font-weight: 600; transition: all 0.2s;">Enviar Audio</button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1051,6 +1114,14 @@
         let miNombre = null;
         let registrado = false;
         let sidebarOpen = false;
+
+        // Estado global para grabación de audio
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let recordingStartTime = null;
+        let recordingTimerInterval = null;
+        let isDiscardedRecording = false;
+        const maxRecordingSeconds = 180; // 3 minutos
         
         // DOM elements
         const messagesContainer = document.getElementById('messagesContainer');
@@ -1103,18 +1174,87 @@
             messagesContainer.appendChild(messageDiv);
             scrollToBottom();
         }
+
+        // Formatea la hora utilizando la zona horaria del cliente.
+        // Si no logra detectar la zona horaria, por defecto muestra la hora en GMT-4.
+        function formatearHora(timestamp) {
+            let fecha;
+            if (timestamp) {
+                fecha = new Date(timestamp);
+            } else {
+                fecha = new Date();
+            }
+
+            // Si la fecha es inválida, usar la fecha actual
+            if (isNaN(fecha.getTime())) {
+                fecha = new Date();
+            }
+
+            // Intentar detectar si el navegador soporta Intl y obtener la zona horaria
+            let tieneZonaHoraria = false;
+            try {
+                if (window.Intl && typeof Intl.DateTimeFormat === 'function') {
+                    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                    if (tz) {
+                        tieneZonaHoraria = true;
+                    }
+                }
+            } catch (e) {
+                console.warn("No se pudo resolver la zona horaria del navegador, usando fallback GMT-4", e);
+            }
+
+            try {
+                if (tieneZonaHoraria) {
+                    // Usar la zona horaria detectada del cliente
+                    return fecha.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                } else {
+                    // Si no se puede detectar la zona horaria, forzar GMT-4 (usando America/La_Paz como GMT-4 constante)
+                    return fecha.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: 'America/La_Paz' });
+                }
+            } catch (err) {
+                // Fallback definitivo si hay algún error en toLocaleTimeString (por ejemplo en navegadores muy antiguos como IE en Windows 7)
+                try {
+                    const utcHours = fecha.getUTCHours();
+                    const utcMinutes = fecha.getUTCMinutes();
+                    
+                    // Ajustar a GMT-4
+                    let gmt4Hours = (utcHours - 4 + 24) % 24;
+                    const minsStr = utcMinutes.toString().padStart(2, '0');
+                    const hoursStr = gmt4Hours.toString().padStart(2, '0');
+                    return `${hoursStr}:${minsStr}`;
+                } catch (e) {
+                    return "00:00";
+                }
+            }
+        }
         
-        function addUserMessage(nombre, texto, timestamp, color, esNuevo = false) {
+        function addUserMessage(nombre, texto, timestamp, color, mensaje_tipo = 'texto', esNuevo = false) {
             const esMiMensaje = nombre === miNombre;
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${esMiMensaje ? 'sent' : 'received'}`;
             
-            const hora = timestamp ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const hora = formatearHora(timestamp);
             
+            let contenidoHtml = '';
+            const esAudio = (mensaje_tipo === 'audio') || (typeof texto === 'string' && texto.startsWith('data:audio/'));
+            
+            if (esAudio) {
+                contenidoHtml = `
+                    <div class="audio-message-container" style="display: flex; flex-direction: column; gap: 6px; min-width: 250px; max-width: 100%;">
+                        <audio src="${texto}" controls preload="metadata" style="max-width: 100%; height: 38px;"></audio>
+                        <div style="font-size: 11px; opacity: 0.8; padding-left: 4px; display: flex; align-items: center; gap: 4px;">
+                            <a href="${texto}" download="audio_${hora.replace(':', '-')}.wav" style="color: inherit; text-decoration: underline; font-weight: 500;">📥 Descargar/Reproducir nota de voz</a>
+                        </div>
+                    </div>
+                `;
+            } else {
+                contenidoHtml = texto;
+            }
+
             messageDiv.innerHTML = `
                 ${!esMiMensaje ? `<div class="message-name" style="color: ${color}">${nombre}</div>` : ''}
                 <div class="message-bubble" style="${!esMiMensaje ? `border-left: 3px solid ${color};` : ''}">
-                    ${texto}
+                    ${contenidoHtml}
                     <div class="message-time">${hora}</div>
                 </div>
             `;
@@ -1123,12 +1263,13 @@
             scrollToBottom();
             
             if (esNuevo && !esMiMensaje) {
+                const textoNotif = esAudio ? '🎙️ Mensaje de voz' : texto;
                 // Mostrar notificación push en el navegador
-                mostrarNotificacion(nombre, texto);
+                mostrarNotificacion(nombre, textoNotif);
                 
                 if (!document.hasFocus()) {
                     const originalTitle = document.title;
-                    document.title = `🔔 ${nombre}: ${texto.substring(0, 30)}`;
+                    document.title = `🔔 ${nombre}: ${textoNotif.substring(0, 30)}`;
                     setTimeout(() => {
                         document.title = originalTitle;
                     }, 3000);
@@ -1285,6 +1426,8 @@
                         registerModal.style.display = 'none';
                         messageInput.disabled = false;
                         sendButton.disabled = false;
+                        const micBtn = document.getElementById('micButton');
+                        if (micBtn) micBtn.disabled = false;
                         messageInput.focus();
                         
                         if (data.usuario) {
@@ -1296,14 +1439,14 @@
                     break;
                     
                 case 'mensaje':
-                    addUserMessage(data.de, data.texto, data.timestamp, data.color, true);
+                    addUserMessage(data.de, data.texto, data.timestamp, data.color, data.mensaje_tipo, true);
                     break;
                     
                 case 'historial':
                     if (data.mensajes && data.mensajes.length > 0) {
                         messagesContainer.innerHTML = '';
                         data.mensajes.forEach(msg => {
-                            addUserMessage(msg.de, msg.texto, msg.timestamp, msg.color_asignado);
+                            addUserMessage(msg.de, msg.texto, msg.timestamp, msg.color_asignado, msg.mensaje_tipo);
                         });
                         addMessage('💬 ¡Chat iniciado! ✨', 'system');
                     } else {
@@ -1509,6 +1652,8 @@
                 registrado = false;
                 messageInput.disabled = true;
                 sendButton.disabled = true;
+                const micBtn = document.getElementById('micButton');
+                if (micBtn) micBtn.disabled = true;
                 
                 // Solo reconectar si no hemos mostrado el botón aún
                 if (connectionAttempts < 2 && !document.getElementById('acceptCertBtn')?.style.display === 'block') {
@@ -1537,6 +1682,136 @@
                 }
             }, 3000);
         }
+
+        // --- SISTEMA DE GRABACIÓN DE AUDIO ---
+        async function startRecording() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                alert('Tu navegador o conexión no soporta la grabación de audio. Asegúrate de usar HTTPS.');
+                return;
+            }
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioChunks = [];
+                isDiscardedRecording = false;
+
+                // Intentar usar formatos altamente comprimidos
+                let options = {};
+                if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+                    options = { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 24000 };
+                } else if (MediaRecorder.isTypeSupported('audio/webm')) {
+                    options = { mimeType: 'audio/webm', audioBitsPerSecond: 24000 };
+                } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+                    options = { mimeType: 'audio/mp4', audioBitsPerSecond: 24000 };
+                } else if (MediaRecorder.isTypeSupported('audio/aac')) {
+                    options = { mimeType: 'audio/aac', audioBitsPerSecond: 24000 };
+                } else {
+                    // Por defecto, dejar que el navegador elija la mejor opción de compresión
+                    options = { audioBitsPerSecond: 24000 };
+                }
+
+                mediaRecorder = new MediaRecorder(stream, options);
+
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data && event.data.size > 0) {
+                        audioChunks.push(event.data);
+                    }
+                };
+
+                mediaRecorder.onstop = async () => {
+                    // Detener todos los tracks del micrófono para liberar el dispositivo
+                    stream.getTracks().forEach(track => track.stop());
+
+                    clearInterval(recordingTimerInterval);
+
+                    if (isDiscardedRecording) {
+                        console.log('Grabación descartada.');
+                        return;
+                    }
+
+                    if (audioChunks.length === 0) {
+                        console.warn('No se grabó ningún dato de audio.');
+                        return;
+                    }
+
+                    const audioBlob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+                    
+                    // Convertir blob a Base64 usando FileReader
+                    const reader = new FileReader();
+                    reader.readAsDataURL(audioBlob);
+                    reader.onloadend = () => {
+                        const base64Data = reader.result;
+                        if (ws && ws.readyState === WebSocket.OPEN && registrado) {
+                            ws.send(JSON.stringify({
+                                tipo: 'mensaje',
+                                texto: base64Data,
+                                mensaje_tipo: 'audio'
+                            }));
+                        }
+                    };
+                };
+
+                // Iniciar la grabación
+                mediaRecorder.start();
+                recordingStartTime = Date.now();
+
+                // Mostrar interfaz de grabación estilo WhatsApp
+                document.getElementById('inputArea').style.display = 'none';
+                document.getElementById('recordingArea').style.display = 'flex';
+
+                // Iniciar contador
+                const timerEl = document.getElementById('recordingTimer');
+                timerEl.textContent = '0:00';
+                
+                recordingTimerInterval = setInterval(() => {
+                    const elapsedSeconds = Math.floor((Date.now() - recordingStartTime) / 1000);
+                    
+                    // Formatear como M:SS
+                    const minutes = Math.floor(elapsedSeconds / 60);
+                    const seconds = elapsedSeconds % 60;
+                    timerEl.textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+
+                    // Límite de 180 segundos (3 minutos)
+                    if (elapsedSeconds >= maxRecordingSeconds) {
+                        console.log('Se alcanzó el límite de 180 segundos. Deteniendo y enviando automáticamente.');
+                        stopAndSendRecording();
+                    }
+                }, 1000);
+
+            } catch (err) {
+                console.error('Error al acceder al micrófono:', err);
+                alert('No se pudo acceder al micrófono. Por favor permite los permisos correspondientes.');
+            }
+        }
+
+        function stopAndSendRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                isDiscardedRecording = false;
+                mediaRecorder.stop();
+            }
+            // Restaurar interfaz
+            document.getElementById('recordingArea').style.display = 'none';
+            document.getElementById('inputArea').style.display = 'flex';
+        }
+
+        function cancelRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                isDiscardedRecording = true;
+                mediaRecorder.stop();
+            }
+            // Restaurar interfaz
+            document.getElementById('recordingArea').style.display = 'none';
+            document.getElementById('inputArea').style.display = 'flex';
+        }
+
+        // Asignar event listeners de grabación
+        const micButton = document.getElementById('micButton');
+        const cancelRecordingBtn = document.getElementById('cancelRecordingBtn');
+        const stopAndSendRecordingBtn = document.getElementById('stopAndSendRecordingBtn');
+
+        if (micButton) micButton.addEventListener('click', startRecording);
+        if (cancelRecordingBtn) cancelRecordingBtn.addEventListener('click', cancelRecording);
+        if (stopAndSendRecordingBtn) stopAndSendRecordingBtn.addEventListener('click', stopAndSendRecording);
         
         // Inicializar sistema de notificaciones
         inicializarNotificaciones();

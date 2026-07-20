@@ -224,19 +224,21 @@ class ChatServer {
             return;
         }
         
-        const { texto } = mensaje;
+        const { texto, mensaje_tipo = 'texto' } = mensaje;
         if (!texto || texto.trim() === '') return;
         
         const textoLimpio = texto.trim();
-        console.log(`[${ws.clientId}] 💬 ${ws.userInfo.nombre}: ${textoLimpio}`);
+        const msgDisplay = mensaje_tipo === 'audio' ? '[Audio/Voice Message]' : textoLimpio;
+        console.log(`[${ws.clientId}] 💬 ${ws.userInfo.nombre} (${mensaje_tipo}): ${msgDisplay.substring(0, 100)}`);
         
         try {
-            await this.db.guardarMensaje(ws.userInfo.usuarioId, 'Chat Familiar', textoLimpio, 'texto');
+            await this.db.guardarMensaje(ws.userInfo.usuarioId, 'Chat Familiar', textoLimpio, mensaje_tipo);
             this.broadcast({
                 tipo: 'mensaje',
                 de: ws.userInfo.nombre,
                 texto: textoLimpio,
                 color: ws.userInfo.color,
+                mensaje_tipo: mensaje_tipo,
                 timestamp: new Date().toISOString()
             });
         } catch (error) {
